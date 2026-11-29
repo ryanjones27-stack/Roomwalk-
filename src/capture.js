@@ -87,11 +87,16 @@ export class Capture {
     this.running = true;
     this._last = performance.now();
     this._raf = requestAnimationFrame((t) => this._tick(t));
+    // If the page goes to the background (a call, another app, the screen locking) the phone stops the camera and may
+    // restart its compass reference, so shots taken afterwards would not line up with the ones before. The owner decides what to do.
+    this._onHide = () => { if (document.hidden && this.running && this.hooks.onInterrupted) this.hooks.onInterrupted(this); };
+    document.addEventListener('visibilitychange', this._onHide);
   }
 
   stop() {
     this.running = false;
     cancelAnimationFrame(this._raf);
+    if (this._onHide) { document.removeEventListener('visibilitychange', this._onHide); this._onHide = null; }
     if (this.stream) this.stream.getTracks().forEach((t) => t.stop());
     this.stream = null;
     if (this.video) this.video.srcObject = null;

@@ -7,6 +7,7 @@ import { buildGeometry, ceilRatioFromAim, camHForCeiling, partialFloorDirs, outl
 import { exportPackage, slugify } from './exporters.js';
 import { MotionLook } from './motion.js';
 import { Capture } from './capture.js';
+import { native, nativeSave, keepAwake } from './native.js';
 import * as store from './storage.js';
 import { DEG, clamp, dirFromYawPitch, yawPitchFromDir, tiltMatrix } from './geom.js';
 
@@ -145,9 +146,14 @@ async function canvasFromBlob(blob) {
 
 /* ---------- home ---------- */
 
+function dropCapture() {
+  if (app.capture) { app.capture.stop(); app.capture = null; }
+  keepAwake(false);
+}
+
 async function goHome() {
   closeSheet();
-  if (app.capture) { app.capture.stop(); app.capture = null; }
+  dropCapture();
   if (app.stage) app.stage.setView(null);
   app.editor = null;
   app.walk = null;
@@ -197,7 +203,7 @@ async function importFile(file) {
 /* ---------- live camera capture ---------- */
 
 function openCapture() {
-  if (app.capture) { app.capture.stop(); app.capture = null; }
+  dropCapture();
   setView('capture');
   $('capIntro').hidden = false;
   $('capHud').hidden = true;
@@ -210,7 +216,9 @@ function captureError(e) {
   switch (e && e.message) {
     case 'denied': return 'Motion access was refused, so the capture cannot be guided. Allow motion access for this site and try again.';
     case 'no-data': return 'This device is not reporting motion sensor data, so it cannot guide the capture. Use a phone, or import a 360° photo instead.';
-    case 'camera-denied': return 'Camera access was refused. Allow the camera for this site in your browser settings and try again.';
+    case 'camera-denied': return native
+      ? 'Camera access was refused. Allow the camera for Roomwalk in your phone Settings (Apps, Roomwalk, Permissions) and try again.'
+      : 'Camera access was refused. Allow the camera for this site in your browser settings and try again.';
     default: return 'The camera could not be started. You can import a 360° photo instead.';
   }
 }
@@ -218,7 +226,7 @@ function captureError(e) {
 async function startCapture() {
   $('capStart').disabled = true;
   $('capMsg').textContent = 'Starting the camera…';
-  const cap = new Capture($('capVideo'), $('capOv'), { onUpdate: updateCaptureUi });
+  const cap = new Capture($('capVideo'), $('capOv'), { onUpdate: updateCaptureUi, onInterrupted: interruptCapture });
   app.capture = cap;
   try {
     await cap.start();
@@ -228,8 +236,15 @@ async function startCapture() {
     $('capMsg').textContent = captureError(e);
     return;
   }
+  keepAwake(true);
   $('capIntro').hidden = true;
   $('capHud').hidden = false;
+}
+
+/** The app went to the background in the middle of a capture. The shots so far cannot be trusted to line up with new ones. */
+function interruptCapture() {
+  openCapture();
+  $('capMsg').textContent = 'The capture was stopped because Roomwalk went to the background, and the phone stops the camera and may restart its compass when that happens. Start again when you are ready.';
 }
 
 let capUiCache = '';
@@ -247,7 +262,7 @@ function updateCaptureUi(cap) {
 }
 
 function cancelCapture() {
-  if (app.capture) { app.capture.stop(); app.capture = null; }
+  dropCapture();
   goHome();
 }
 
@@ -255,6 +270,7 @@ async function finishCapture() {
   const cap = app.capture;
   if (!cap) return;
   cap.stop();
+  keepAwake(false);
   busy('Preparing photos', 0);
   try {
     const res = await cap.stitch((p, label) => busy(label, p));
@@ -671,6 +687,15 @@ function openSettings() {
 }
 
 async function saveFile(filename, data) {
+  if (native) {
+    // inside the Android app: it writes the file to Downloads/Roomwalk
+    try {
+      toast('Saved to ' + (await nativeSave(filename, data)), 6000);
+    } catch (e) {
+      toast(e.message || 'The file could not be saved.', 6000);
+    }
+    return;
+  }
   if (!app.downloads) {
     if (window.claude) {
       // inside the Claude page, plain downloads are blocked and only its own saver works
@@ -751,6 +776,15 @@ $('wkWalk').addEventListener('click', () => setWalkMode('walk'));
 $('wkDoll').addEventListener('click', () => setWalkMode('dollhouse'));
 $('wkMenu').addEventListener('click', openMenu);
 $('wkMotion').addEventListener('click', toggleMotion);
+// The Android app asks this when the system Back button is pressed. true = handled here, false = leave the app.
+window.__rwHandleBack = () => {
+  if (!$('sheet').hidden) { closeSheet(); return true; }
+  if (!$('busy').hidden) return true;
+  if (app.view === 'capture') { cancelCapture(); return true; }
+  if (app.view === 'editor') { persistNow().then(goHome); return true; }
+  if (app.view === 'walk') { goHome(); return true; }
+  return false;
+};
 $('captureBtn').addEventListener('click', openCapture);
 $('capStart').addEventListener('click', startCapture);
 $('capBack').addEventListener('click', cancelCapture);

@@ -1,0 +1,87 @@
+import javax.inject.Inject
+
+plugins {
+    id 'com.android.application'
+}
+
+// The web app is built into ../../docs. This copies it into the APK's assets, leaving out the service worker (the app
+// needs none: everything is already inside the APK) and the downloads folder (which holds this very APK).
+abstract class SyncWebAssets extends DefaultTask {
+    @InputDirectory
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract DirectoryProperty getSite()
+
+    @OutputDirectory
+    abstract DirectoryProperty getAssetsDir()
+
+    @Inject
+    abstract FileSystemOperations getFileOps()
+
+    @TaskAction
+    void sync() {
+        fileOps.sync { spec ->
+            spec.from(site) { exclude 'sw.js', '.nojekyll', 'downloads/**' }
+            spec.into(assetsDir)
+        }
+    }
+}
+
+def syncWebAssets = tasks.register('syncWebAssets', SyncWebAssets) {
+    site.set(rootProject.layout.projectDirectory.dir('../docs'))
+    assetsDir.set(layout.buildDirectory.dir('generated/webassets'))
+}
+
+// Signing: set these to produce an installable release APK, otherwise assembleRelease makes an unsigned one.
+//   ROOMWALK_KEYSTORE=/path/to/roomwalk-release.jks  ROOMWALK_KEYSTORE_PASSWORD=...  (ROOMWALK_KEY_ALIAS defaults to roomwalk)
+def keystorePath = System.getenv('ROOMWALK_KEYSTORE')
+
+android {
+    namespace 'app.roomwalk'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'app.roomwalk'
+        minSdk 29           // Android 10: saving to Downloads needs no storage permission from here on
+        targetSdk 34
+        versionCode 1
+        versionName '1.0.0'
+    }
+
+    signingConfigs {
+        release {
+            if (keystorePath) {
+                storeFile file(keystorePath)
+                storePassword System.getenv('ROOMWALK_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('ROOMWALK_KEY_ALIAS') ?: 'roomwalk'
+                keyPassword System.getenv('ROOMWALK_KEY_PASSWORD') ?: System.getenv('ROOMWALK_KEYSTORE_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (keystorePath) signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        abortOnError true
+    }
+}
+
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        variant.sources.assets?.addGeneratedSourceDirectory(syncWebAssets, SyncWebAssets::getAssetsDir)
+    }
+}
+
+dependencies {
+    implementation 'androidx.webkit:webkit:1.12.1'
+    testImplementation 'junit:junit:4.13.2'
+}

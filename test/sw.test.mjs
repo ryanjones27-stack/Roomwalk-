@@ -92,8 +92,10 @@ const get = (url, mode = 'cors') => ({ method: 'GET', url, mode });
   // things the worker must not touch
   const e5 = await dispatch(env, 'fetch', { request: { method: 'POST', url: 'https://x.test/app/save', mode: 'cors' } });
   const e6 = await dispatch(env, 'fetch', { request: get('https://fonts.gstatic.com/s/inter.woff2') });
-  assert.equal(e5.responded, undefined); assert.equal(e6.responded, undefined);
-  console.log('PASS other methods and other sites are left alone');
+  const e7 = await dispatch(env, 'fetch', { request: get('https://x.test/app/downloads/roomwalk.apk', 'navigate') });
+  assert.equal(e5.responded, undefined); assert.equal(e6.responded, undefined); assert.equal(e7.responded, undefined);
+  assert.equal(await (await caches_open(env)).match(get('https://x.test/app/downloads/roomwalk.apk')), undefined);
+  console.log('PASS other methods, other sites and the downloads folder are left alone');
 }
 // a failed response is not cached
 {

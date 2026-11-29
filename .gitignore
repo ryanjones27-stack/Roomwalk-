@@ -8,3 +8,6 @@ test/data/imports/
 assets/
 .DS_Store
 *.log
+# signing keys never go in the repository
+*.jks
+*.keystore

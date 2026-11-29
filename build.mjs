@@ -1,5 +1,5 @@
 import { build } from 'esbuild';
-import { mkdirSync, copyFileSync, readFileSync, writeFileSync, readdirSync, existsSync } from 'node:fs';
+import { mkdirSync, copyFileSync, readFileSync, writeFileSync, readdirSync, existsSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
 const target = process.argv[2] || 'all';
@@ -16,7 +16,7 @@ if (target === 'test' || target === 'all') {
 if (target === 'app' || target === 'all') {
   await build({ ...common, entryPoints: ['src/main.js'], outfile: 'dist/app.js', minify: true, legalComments: 'none' });
   copyFileSync('src/index.html', 'dist/index.html');
-  for (const f of readdirSync('public')) if (f !== 'icons') copyFileSync('public/' + f, 'dist/' + f);
+  for (const f of readdirSync('public')) if (statSync('public/' + f).isFile()) copyFileSync('public/' + f, 'dist/' + f);
   // A local stand-in for the publish skeleton, so the page can be opened and tested outside the viewer.
   const page = readFileSync('src/index.html', 'utf8');
   writeFileSync('dist/test.html', `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}body{margin:0;font:14px system-ui,sans-serif}img{max-width:100%}[hidden]{display:none!important}</style></head><body>${page}</body></html>`);
@@ -26,14 +26,19 @@ if (target === 'app' || target === 'all') {
 if (target === 'site' || target === 'all') {
   mkdirSync('docs/icons', { recursive: true });
   await build({ ...common, entryPoints: ['src/main.js'], outfile: 'docs/app.js', minify: true, legalComments: 'eof' });
-  for (const f of readdirSync('public')) if (f !== 'icons') copyFileSync('public/' + f, 'docs/' + f);
+  for (const f of readdirSync('public')) if (statSync('public/' + f).isFile()) copyFileSync('public/' + f, 'docs/' + f);
   for (const f of readdirSync('public/icons')) copyFileSync('public/icons/' + f, 'docs/icons/' + f);
+  mkdirSync('docs/fonts', { recursive: true });
+  for (const f of readdirSync('public/fonts')) copyFileSync('public/fonts/' + f, 'docs/fonts/' + f);
   copyFileSync('src/manifest.webmanifest', 'docs/manifest.webmanifest');
   writeFileSync('docs/.nojekyll', '');
 
+  // the hosted site and the Android app use fonts shipped with them, so nothing is requested from Google
+  const fontsCss = readFileSync('src/fonts.css', 'utf8');
   const body = readFileSync('src/index.html', 'utf8')
     .replace(/<title>[^<]*<\/title>\s*/, '')
-    .replace(/<meta name="claude:viewport-fit-sides"[^>]*>\s*/, '');
+    .replace(/<meta name="claude:viewport-fit-sides"[^>]*>\s*/, '')
+    .replace(/<link rel="stylesheet" href="https:\/\/fonts\.googleapis\.com[^>]*>/, () => `<style>\n${fontsCss}</style>`);
   const version = createHash('sha256').update(readFileSync('docs/app.js')).update(body).digest('hex').slice(0, 10);
   writeFileSync('docs/sw.js', readFileSync('src/sw.js', 'utf8').replace('__VERSION__', version));
   writeFileSync('docs/index.html', `<!doctype html>
@@ -55,7 +60,7 @@ if (target === 'site' || target === 'all') {
 <body>
 ${body}
 <script>
-if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+if ('serviceWorker' in navigator && !window.RoomwalkNative && (location.protocol === 'https:' || location.hostname === 'localhost')) {
   window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () {}); });
 }
 </script>

@@ -2,7 +2,7 @@
 // Network first, so a new version is picked up as soon as you are online; the saved copy is the fallback.
 const VERSION = '__VERSION__';
 const CACHE = 'roomwalk-' + VERSION;
-const CORE = ['./', 'index.html', 'app.js', 'manifest.webmanifest', 'sample-room.jpg', 'sample-room.json', 'icons/icon-192.png', 'icons/icon-512.png'];
+const CORE = ['./', 'index.html', 'app.js', 'manifest.webmanifest', 'sample-room.jpg', 'sample-room.json', 'icons/icon-192.png', 'icons/icon-512.png', 'fonts/inter-latin.woff2', 'fonts/space-grotesk-latin.woff2', 'fonts/ibm-plex-mono-latin.woff2'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(CORE)).then(() => self.skipWaiting()));
@@ -19,7 +19,9 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
-  if (new URL(req.url).origin !== self.location.origin) return; // fonts and anything else off-site go straight to the network
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return; // fonts and anything else off-site go straight to the network
+  if (url.pathname.includes('/downloads/')) return; // files to download (the Android app) are not kept in the cache
   event.respondWith(
     fetch(req)
       .then((res) => {

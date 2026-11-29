@@ -140,6 +140,23 @@ await page.waitForFunction(() => window.__rw.view === 'home');
 const ended = await page.evaluate(() => window.__rig.canvas && window.__rig.stream === undefined ? null : null);
 check(await page.evaluate(() => !window.__rw.capture), 'cancelling returns to the start screen and drops the capture');
 
+// ---- going to the background in the middle of a capture stops it and says why ----
+await page.evaluate(() => { window.__rig.start(); });
+await page.click('#captureBtn');
+await page.click('#capStart');
+await page.waitForFunction(() => window.__rw.capture && window.__rw.capture.running, null, { timeout: 15000 });
+await page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); document.dispatchEvent(new Event('visibilitychange')); });
+check(await page.evaluate(() => !window.__rw.capture) && (await page.evaluate(() => window.__rw.view)) === 'capture' && await page.locator('#capIntro').isVisible(), 'sent to the background mid-capture: the capture is dropped and the start screen of the capture is shown');
+check(/background/.test(await page.textContent('#capMsg')), 'and it says why');
+await page.evaluate(() => { delete document.hidden; });
+await page.click('#capStart');
+await page.waitForFunction(() => window.__rw.capture && window.__rw.capture.running, null, { timeout: 15000 });
+check(true, 'and a new capture can be started straight away');
+await page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); });
+await page.click('#capCancel'); // cancelling stops listening; the page being hidden afterwards must not matter
+await page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); delete document.hidden; });
+check(await page.evaluate(() => window.__rw.view) === 'home' && await page.evaluate(() => !window.__rw.capture), 'a cancelled capture does not react to the page being hidden later');
+
 console.log('console problems:', problems.length ? '\n  ' + problems.join('\n  ') : 'none');
 await browser.close();
 if (failures) { console.error(failures + ' check(s) failed'); process.exit(1); }
