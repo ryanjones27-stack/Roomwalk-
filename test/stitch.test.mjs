@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { stitchFrames, planTargets, quatToMat, expSO3, rotationAngleBetween } from '../src/stitch.js';
 import { cameraRotation, renderFrame, castRay } from './synth.js';
+import { ShotPlanner } from '../src/plan.js';
 import { DEG, dirFromUV } from '../src/geom.js';
 
 // small seeded random numbers so runs are repeatable
@@ -28,11 +29,12 @@ function meanRotation(list) {
 }
 
 // mean brightness difference (0-255) between a stitched panorama and what a camera at the turning axis would see,
-// allowing for the one overall turn the sensors cannot define
-function panoError(res, Em) {
+// allowing for the one overall turn the sensors cannot define. With fitGain, also for the overall brightness and colour,
+// which nothing can tell the stitcher (every photo may have been exposed differently).
+function panoError(res, Em, fitGain = false) {
   const { width: w, height: h, rgba } = res;
   const EmT = tr(Em);
-  let sum = 0, n = 0;
+  const pairs = [];
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const k = (y * w + x) * 4;
@@ -40,11 +42,16 @@ function panoError(res, Em) {
       const d = dirFromUV((x + 0.5) / w, (y + 0.5) / h);
       const dt = [EmT[0] * d[0] + EmT[1] * d[1] + EmT[2] * d[2], EmT[3] * d[0] + EmT[4] * d[1] + EmT[5] * d[2], EmT[6] * d[0] + EmT[7] * d[1] + EmT[8] * d[2]];
       const c = castRay([0, 0, 0], dt);
-      sum += (Math.abs(rgba[k] - c[0]) + Math.abs(rgba[k + 1] - c[1]) + Math.abs(rgba[k + 2] - c[2])) / 3;
-      n++;
+      pairs.push(rgba[k], rgba[k + 1], rgba[k + 2], c[0], c[1], c[2]);
     }
   }
-  return sum / n;
+  const g = [1, 1, 1];
+  if (fitGain) {
+    for (let ch = 0; ch < 3; ch++) { let a = 0, b = 0; for (let i = 0; i < pairs.length; i += 6) { a += pairs[i + ch]; b += pairs[i + 3 + ch]; } g[ch] = b / a; }
+  }
+  let sum = 0;
+  for (let i = 0; i < pairs.length; i += 6) sum += (Math.abs(pairs[i] * g[0] - pairs[i + 3]) + Math.abs(pairs[i + 1] * g[1] - pairs[i + 4]) + Math.abs(pairs[i + 2] * g[2] - pairs[i + 5])) / 3;
+  return sum / (pairs.length / 6);
 }
 
 function scenario({ name, trueFovDeg, parallaxM, W = 216, H = 384, aimErrDeg = 2.5, noiseDeg = 0.35, driftDegPerShot = 0.1, tiltBiasDeg = 0.4, maxRotRmsDeg, maxFovErrPct, maxPanoErr, compareToSensors = false }) {
@@ -111,12 +118,58 @@ for (const plan of [t, land]) {
 }
 
 // 1. pure rotation, camera field of view differs from the guess
-const a = await scenario({ name: 'rotation only, 76 deg camera', trueFovDeg: 76, parallaxM: 0, maxRotRmsDeg: 0.35, maxFovErrPct: 2, maxPanoErr: 12, compareToSensors: true })();
-assert.ok(a.rms < a.sensorRms * 0.6, 'alignment should beat the raw sensors');
+const a = await scenario({ name: 'rotation only, 76 deg camera', trueFovDeg: 76, parallaxM: 0, maxRotRmsDeg: 0.15, maxFovErrPct: 1, maxPanoErr: 4, compareToSensors: true })();
+assert.ok(a.rms < a.sensorRms * 0.2, 'alignment should beat the raw sensors by a wide margin');
 // 2. a different camera
-await scenario({ name: 'rotation only, 64 deg camera', trueFovDeg: 64, parallaxM: 0, maxRotRmsDeg: 0.6, maxFovErrPct: 2.5, maxPanoErr: 14 })();
+await scenario({ name: 'rotation only, 64 deg camera', trueFovDeg: 64, parallaxM: 0, maxRotRmsDeg: 0.2, maxFovErrPct: 1.5, maxPanoErr: 5 })();
 // an ultrawide lens, much wider than the plan assumes
-await scenario({ name: 'rotation only, 105 deg ultrawide', trueFovDeg: 105, parallaxM: 0, maxFovErrPct: 3, maxPanoErr: 16 })();
+await scenario({ name: 'rotation only, 105 deg ultrawide', trueFovDeg: 105, parallaxM: 0, maxRotRmsDeg: 0.3, maxFovErrPct: 2, maxPanoErr: 8 })();
 // 3. realistic: the lens sits 12 cm ahead of the turning axis, so near things shift between shots
 await scenario({ name: 'hand-held, 12 cm parallax', trueFovDeg: 72, parallaxM: 0.12, maxFovErrPct: 6, compareToSensors: true })();
+
+// 4. rough hands: the planner asks for shots, they land up to 8 degrees from the dots, the compass error changes with the
+// direction the phone points (up to about 7 degrees), and auto exposure and white balance wander from shot to shot
+{
+  seed = 777;
+  const W = 216, H = 384, trueFov = 66;
+  const fTrue = H / 2 / Math.tan((trueFov * DEG) / 2);
+  const planner = new ShotPlanner({ frameW: W, frameH: H });
+  const frames = [], truth = [];
+  let aimYaw = 0, aimPitch = 0;
+  const phase = rnd() * 2 * Math.PI;
+  for (let i = 0; i < 90; i++) {
+    const tg = planner.next(aimYaw, aimPitch);
+    if (!tg) break;
+    const a = rnd() * 2 * Math.PI, rr = 8 * Math.sqrt(0.25 + 0.75 * rnd());
+    const yaw = tg.yaw + (Math.cos(a) * rr) / Math.max(0.35, Math.cos(Math.min(80, Math.abs(tg.pitch)) * DEG)), pitch = Math.max(-89.5, Math.min(89.5, tg.pitch + Math.sin(a) * rr));
+    const Rt = cameraRotation(yaw * DEG, pitch * DEG, gauss() * 3 * DEG);
+    const data = renderFrame({ R: Rt, f: fTrue, w: W, h: H });
+    // what a phone camera does: exposure and white balance move, corners get darker
+    const ev = Math.exp(gauss() * 0.3), gr = ev * (1 + gauss() * 0.06), gb = ev * (1 + gauss() * 0.06);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const k = (y * W + x) * 4, v = 1 - 0.25 * (((x - W / 2) / (W / 2)) ** 2 + ((y - H / 2) / (H / 2)) ** 2) / 2;
+      data[k] = data[k] * v * gr; data[k + 1] = data[k + 1] * v * ev; data[k + 2] = data[k + 2] * v * gb;
+    }
+    const heading = 5 * Math.sin(yaw * DEG + phase) + 2 * Math.sin(2.3 * yaw * DEG + 2 * phase);
+    const Rs = mul(expSO3(0.4 * DEG, (heading - i * 0.1) * DEG, 0.3 * DEG), mul(expSO3(gauss() * 0.5 * DEG, gauss() * 0.5 * DEG, gauss() * 0.5 * DEG), Rt));
+    frames.push({ w: W, h: H, data, R: Rs });
+    truth.push(Rt);
+    planner.addShot(Rs, W, H);
+    aimYaw = yaw; aimPitch = pitch;
+  }
+  const res = await stitchFrames(frames, { outW: 512, outH: 256, fovGuessDeg: 70, yieldFn: async () => {} });
+  const E = res.rotations.map((R, i) => mul(R, tr(truth[i])));
+  const Em = meanRotation(E);
+  const errs = E.map((e) => rotationAngleBetween(mul(tr(Em), e), Float64Array.of(1, 0, 0, 0, 1, 0, 0, 0, 1)) / DEG);
+  const sensorErrs = frames.map((f, i) => rotationAngleBetween(f.R, truth[i]) / DEG);
+  const rms = (v) => Math.sqrt(v.reduce((q, w) => q + w * w, 0) / v.length);
+  const panoErr = panoError(res, Em, true);
+  console.log(`rough hands: ${frames.length} photos | sensor error RMS ${rms(sensorErrs).toFixed(2)} deg -> after alignment ${rms(errs).toFixed(2)} deg (max ${Math.max(...errs).toFixed(2)}) | field of view ${res.fovLongDeg.toFixed(1)} vs ${trueFov} | coverage ${(res.quality.coverage * 100).toFixed(2)}% | panorama differs by ${panoErr.toFixed(1)}/255 (${panoError(res, Em).toFixed(1)} before fitting the overall brightness)`);
+  assert.ok(planner.coverage > 0.995, 'the planner covered the sphere');
+  assert.ok(res.quality.coverage > 0.995, `no gaps in the panorama: ${res.quality.coverage}`);
+  assert.ok(rms(errs) < 0.8, `rotation error RMS ${rms(errs).toFixed(2)} deg`);
+  assert.ok(rms(errs) < rms(sensorErrs) * 0.35, 'alignment should clearly beat the raw sensors');
+  assert.ok(Math.abs(res.fovLongDeg - trueFov) / trueFov < 0.03, `field of view ${res.fovLongDeg}`);
+  assert.ok(panoErr < 14, `panorama error ${panoErr.toFixed(1)}`);
+}
 console.log('stitch.test.mjs: all passed');

@@ -6,7 +6,8 @@ const target = process.argv[2] || 'all';
 mkdirSync('test/out', { recursive: true });
 mkdirSync('dist', { recursive: true });
 
-const common = { bundle: true, format: 'iife', target: 'es2020', logLevel: 'info', sourcemap: false };
+const version = JSON.parse(readFileSync('package.json', 'utf8')).version;
+const common = { bundle: true, format: 'iife', target: 'es2020', logLevel: 'info', sourcemap: false, define: { __APP_VERSION__: JSON.stringify(version) } };
 
 if (target === 'test' || target === 'all') {
   await build({ ...common, entryPoints: ['test/harness.js'], outfile: 'test/out/harness.js' });

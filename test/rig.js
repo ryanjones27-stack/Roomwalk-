@@ -26,7 +26,10 @@ const rig = {
   world: null,
   cam: { w: 360, h: 640, fovLongDeg: 74 },
   pose: { yaw: 0, pitch: 0, roll: 0 },
-  noise: { wobbleDeg: 0.1, driftDegPerS: 0.02, biasDeg: [0.3, 0.2] },
+  // the sensors: wobble, a slow drift, a small tilt, and a heading error that depends on where the phone points
+  noise: { wobbleDeg: 0.3, driftDegPerS: 0.03, biasDeg: [0.4, 0.3], headingDeg: 4 },
+  // the camera: auto exposure and white balance that follow what it looks at, and vignetting
+  look: { exposure: 0.35, wb: 0.07, vignette: 0.25 },
   canvas: null,
   events: 0,
   timers: [],
@@ -44,9 +47,14 @@ const rig = {
     const { w, h, fovLongDeg } = this.cam;
     const f = Math.max(w, h) / 2 / Math.tan((fovLongDeg * DEG) / 2);
     const C = cameraRotation(this.pose.yaw, this.pose.pitch, this.pose.roll);
+    // exposure and white balance wander with where the camera points, as a phone's automatic ones do
+    const yaw = this.pose.yaw, pitch = this.pose.pitch, L = this.look;
+    const ev = Math.exp(L.exposure * (Math.sin(yaw * 1.7 + 0.6) * 0.8 + Math.sin(pitch * 2.1) * 0.5));
+    const gr = ev * (1 + L.wb * Math.sin(yaw * 1.1 + 1.0)), gb = ev * (1 - L.wb * Math.sin(yaw * 1.3 + 2.0));
     const ctx = this.canvas.getContext('2d');
     const img = ctx.createImageData(w, h);
     const W = this.world.w, H = this.world.h, D = this.world.data;
+    const rmax2 = (w / 2) ** 2 + (h / 2) ** 2;
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
         const cx = (x + 0.5 - w / 2) / f, cy = -(y + 0.5 - h / 2) / f;
@@ -58,10 +66,11 @@ const rig = {
         const x0 = Math.floor(px), y0 = Math.floor(py), fx = px - x0, fy = py - y0;
         const xa = ((x0 % W) + W) % W, xb = (xa + 1) % W, ya = y0, yb = Math.min(H - 1, y0 + 1);
         const o = (y * w + x) * 4;
+        const vf = 1 - L.vignette * (((x + 0.5 - w / 2) ** 2 + (y + 0.5 - h / 2) ** 2) / rmax2);
         for (let k = 0; k < 3; k++) {
           const top = D[(ya * W + xa) * 4 + k] * (1 - fx) + D[(ya * W + xb) * 4 + k] * fx;
           const bot = D[(yb * W + xa) * 4 + k] * (1 - fx) + D[(yb * W + xb) * 4 + k] * fx;
-          img.data[o + k] = top * (1 - fy) + bot * fy;
+          img.data[o + k] = (top * (1 - fy) + bot * fy) * vf * (k === 0 ? gr : k === 2 ? gb : ev);
         }
         img.data[o + 3] = 255;
       }
@@ -82,7 +91,9 @@ const rig = {
     const t = (performance.now() - this.t0) / 1000;
     const C = cameraRotation(this.pose.yaw, this.pose.pitch, this.pose.roll);
     const wob = expSO3(gauss() * this.noise.wobbleDeg * DEG, gauss() * this.noise.wobbleDeg * DEG, gauss() * this.noise.wobbleDeg * DEG);
-    const drift = expSO3(0, -this.noise.driftDegPerS * t * DEG, 0);
+    // heading error that changes smoothly with where the phone points (a nearby radiator, say), plus a slow drift
+    const hb = this.noise.headingDeg * (Math.sin(this.pose.yaw + 0.8) + 0.4 * Math.sin(2.3 * this.pose.yaw + 1.6));
+    const drift = expSO3(0, (hb - this.noise.driftDegPerS * t) * DEG, 0);
     const bias = expSO3(this.noise.biasDeg[0] * DEG, 0, this.noise.biasDeg[1] * DEG);
     return anglesFor(mul(drift, mul(bias, mul(wob, C))));
   },

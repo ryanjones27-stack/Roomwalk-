@@ -5,6 +5,7 @@ import { WalkView } from './walkView.js';
 import { importPanorama, canvasToBlob, makeThumb, fillHolesCanvas, PANO_W, PANO_H } from './pano.js';
 import { buildGeometry, ceilRatioFromAim, camHForCeiling, partialFloorDirs, outlineDirs, DEFAULT_CAM_H, DEFAULT_CEIL_RATIO } from './room.js';
 import { exportPackage, slugify } from './exporters.js';
+import { makeZip } from './zip.js';
 import { MotionLook } from './motion.js';
 import { Capture } from './capture.js';
 import { native, nativeSave, keepAwake } from './native.js';
@@ -22,6 +23,7 @@ const app = {
   persistTimer: 0, hintTimer: 0, toastTimer: 0,
 };
 window.__rw = app; // handy for debugging and tests
+const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : 'dev';
 
 /* ---------- small helpers ---------- */
 
@@ -250,7 +252,7 @@ function interruptCapture() {
 let capUiCache = '';
 function updateCaptureUi(cap) {
   const text = cap.hint();
-  const count = `${cap.count} of ${cap.total} shots`;
+  const count = `${cap.count} shots · ${Math.round(cap.coverage * 100)}% covered`;
   const can = cap.canFinish || cap.allDone;
   const key = text + '|' + count + '|' + can;
   if (key === capUiCache) return;
@@ -279,11 +281,14 @@ async function finishCapture() {
     canvas.height = res.height;
     canvas.getContext('2d', { willReadFrequently: true }).putImageData(new ImageData(res.rgba, res.width, res.height), 0, 0);
     if (res.quality.coverage < 0.9995) { busy('Filling gaps'); fillHolesCanvas(canvas); }
+    const shotFrames = cap.frames, camInfo = cap.cameraInfo;
     app.capture = null;
     app.captureInfo = res.quality;
+    app.shots = null;
     await acceptPanorama(canvas, 'Camera capture');
+    packShots(shotFrames, camInfo, res, app.room.id); // in the background; only needed if the stitch has to be looked at
     const q = res.quality, details = `${q.frames} shots, camera view ${Math.round(res.fovLongDeg)}°, fit ${q.medianResidual.toFixed(2)}`;
-    if (q.coverage < 0.9) toast(`Some areas were not captured, so they were filled in. (${details})`, 7000);
+    if (q.coverage < 0.97) toast(`Some areas were not captured, so they were filled in. (${details})`, 7000);
     else if (!(q.medianResidual < 0.12)) toast(`The shots did not line up well. For a cleaner result, keep your feet still and hold the phone close. (${details})`, 9000);
     else toast(`Panorama ready. (${details})`, 5500);
   } catch (e) {
@@ -293,6 +298,57 @@ async function finishCapture() {
     goHome();
   }
 }
+
+const shotName = (i) => `shot-${String(i + 1).padStart(3, '0')}.jpg`;
+
+/** Keep the camera shots as JPEGs with the phone's readings, so a stitch that went wrong can be replayed from them. */
+async function packShots(frames, cam, res, roomId) {
+  try {
+    const blobs = [];
+    for (const f of frames) {
+      const c = document.createElement('canvas');
+      c.width = f.w; c.height = f.h;
+      c.getContext('2d').putImageData(new ImageData(f.data, f.w, f.h), 0, 0);
+      blobs.push(await canvasToBlob(c, 'image/jpeg', 0.9));
+    }
+    const q = res.quality, r3 = (v) => Math.round(v * 1000) / 1000;
+    app.shots = {
+      roomId,
+      blobs,
+      meta: {
+        format: 'roomwalk-shots-1',
+        app: APP_VERSION,
+        created: new Date().toISOString(),
+        userAgent: navigator.userAgent,
+        screen: { width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio, native: !!native },
+        camera: cam,
+        frames: frames.map((f, i) => ({ file: shotName(i), w: f.w, h: f.h, q: f.q.map((v) => Math.round(v * 1e6) / 1e6), ...f.meta })),
+        result: { fovLongDeg: r3(res.fovLongDeg), coverage: r3(q.coverage), medianResidual: r3(q.medianResidual), pairs: q.pairs, frames: q.frames, gains: Array.from(res.gains, r3) },
+      },
+    };
+  } catch (e) { /* only for troubleshooting */ }
+}
+
+async function saveShots() {
+  closeSheet();
+  const s = app.shots;
+  if (!s) return;
+  busy('Packing the shots');
+  try {
+    const files = [];
+    for (let i = 0; i < s.blobs.length; i++) files.push({ name: `camera-shots/${shotName(i)}`, data: new Uint8Array(await s.blobs[i].arrayBuffer()) });
+    files.push({ name: 'camera-shots/shots.json', data: JSON.stringify(s.meta, null, 1) });
+    files.push({ name: 'camera-shots/README.txt', data: 'The photos Roomwalk took for one panorama, with the phone\'s orientation readings for each (shots.json),\nand how the stitch turned out. Send this file to whoever is looking into a stitch that went wrong.\n' });
+    const zip = makeZip(files);
+    unbusy();
+    await saveFile('camera-shots.zip', zip);
+  } catch (e) {
+    unbusy();
+    toast('The shots could not be packed.', 5000);
+  }
+}
+
+app.saveShots = saveShots; // for tests
 
 async function openSaved(id) {
   busy('Opening room');
@@ -564,6 +620,12 @@ function openEditorHelp() {
       el('p', { html: '<b>Walls look tilted?</b> Use the level button in the top bar.' }),
     );
     body.querySelectorAll('p').forEach((p) => { p.style.color = 'var(--fg)'; });
+    if (app.shots && app.room && app.shots.roomId === app.room.id) {
+      body.append(
+        el('p', { html: '<b>Does the panorama look wrong?</b> Save the camera shots (the photos and the phone\'s readings for each) so the stitch can be looked at.', style: 'color: var(--fg)' }),
+        menuItem('Save the camera shots', 'ZIP of the photos and sensor readings', saveShots),
+      );
+    }
   });
 }
 
@@ -632,6 +694,7 @@ function openMenu() {
       menuItem('Save 3D files', 'ZIP with GLB, OBJ, DXF, floor plan and photo', exportFlow),
       menuItem('Save the panorama', 'JPG of the 360° photo', savePano),
       menuItem('Room settings', 'Name and ceiling height', openSettings),
+      ...(app.shots && app.shots.roomId === r.id ? [menuItem('Save the camera shots', 'ZIP of the photos and sensor readings, for troubleshooting the stitch', saveShots)] : []),
       menuItem('Edit corners', 'Go back to marking the room', () => { closeSheet(); startEditor('floor'); }),
       menuItem('Back to start position', null, () => { app.walk.reset(); closeSheet(); }),
     );
