@@ -1,6 +1,6 @@
 // Roomwalk service worker: lets the app open offline after the first visit.
 // Network first, so a new version is picked up as soon as you are online; the saved copy is the fallback.
-const VERSION = 'c900e4a105';
+const VERSION = '4df7680c80';
 const CACHE = 'roomwalk-' + VERSION;
 const CORE = ['./', 'index.html', 'app.js', 'manifest.webmanifest', 'sample-room.jpg', 'sample-room.json', 'icons/icon-192.png', 'icons/icon-512.png', 'fonts/inter-latin.woff2', 'fonts/space-grotesk-latin.woff2', 'fonts/ibm-plex-mono-latin.woff2'];
 
