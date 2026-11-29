@@ -27,11 +27,13 @@ export class ShotPlanner {
    * @param {object} o
    *  longFovDeg  the field of view along the camera's long side that the plan assumes (default 64: a little narrower than most phones)
    *  frameW, frameH  the shape of the picture as the phone is held (portrait 9 x 16 by default)
-   *  margin  how much of each photo counts as certainly there (0.85 = the middle 85%)
+   *  margin  how much of each photo counts as certainly there (0.8 = the middle 80%)
    *  overlap  how much neighbouring middles overlap (fraction of their width)
+   *  sliverDeg  a gap at most this wide (degrees) is left for the edges of the photos around it to cover
    */
-  constructor({ longFovDeg = 64, frameW = 9, frameH = 16, margin = 0.85, overlap = 0.2 } = {}) {
+  constructor({ longFovDeg = 64, frameW = 9, frameH = 16, margin = 0.8, overlap = 0.2, sliverDeg = 2 } = {}) {
     this.longFovDeg = longFovDeg;
+    this.sliverDeg = sliverDeg;
     this.frameW = frameW;
     this.frameH = frameH;
     this.margin = margin;
@@ -57,7 +59,7 @@ export class ShotPlanner {
   }
 
   clone() {
-    const c = new ShotPlanner({ longFovDeg: this.longFovDeg, frameW: this.frameW, frameH: this.frameH, margin: this.margin, overlap: this.overlap });
+    const c = new ShotPlanner({ longFovDeg: this.longFovDeg, frameW: this.frameW, frameH: this.frameH, margin: this.margin, overlap: this.overlap, sliverDeg: this.sliverDeg });
     c.shots = this.shots.slice();
     c.covered = Uint8Array.from(this.covered);
     c.ignored = Uint8Array.from(this.ignored);
@@ -160,7 +162,7 @@ export class ShotPlanner {
       const k = s % n;
       if (this._isCovered(this._cellAt(k * 2 + 1, pitch))) { run = 0; if (first < 0) first = s; } else { run++; if (s >= first && first >= 0 && run > longest) longest = run; }
     }
-    return first >= 0 && longest * 2 < 0.3 * 2 * half;
+    return first >= 0 && longest * 2 <= this.sliverDeg;
   }
 
   /** The next shot along one row, working in the direction of turning right from where the phone points now. */
@@ -181,7 +183,7 @@ export class ShotPlanner {
     let e = s0, len2 = 0;
     while (!cov[(e + 1) % n] && len2 < n) { e = (e + 1) % n; len2++; }
     const runLen = (len + len2 + 1) * 2;
-    if (runLen < 0.3 * 2 * half) { // a sliver: the edges of the photos around it will cover it
+    if (runLen <= this.sliverDeg) { // a sliver: the edges of the photos around it will cover it
       for (let s = 0, k = b; s < len + len2 + 1; s++, k = (k + 1) % n) this.ignored[this._cellAt(k * 2 + 1, pitch)] = 1;
       return this._nextOnRow(pitch, aimYaw);
     }
@@ -202,7 +204,7 @@ export class ShotPlanner {
       }
       if (best < 0) return null;
       let c = [this.dirs[3 * best], this.dirs[3 * best + 1], this.dirs[3 * best + 2]];
-      let count = 0;
+      let count = 0, area = 0;
       for (let it = 0; it < 3; it++) {
         const yaw = Math.atan2(c[0], -c[2]), pitch = Math.asin(Math.max(-1, Math.min(1, c[1])));
         const R = levelRotation(yaw, pitch), [tx, ty] = this._tangents(this.frameW, this.frameH);
@@ -216,9 +218,10 @@ export class ShotPlanner {
           const cx = R[0] * x + R[3] * y + R[6] * z, cy = R[1] * x + R[4] * y + R[7] * z;
           if (Math.abs(cx) <= tx * -cz && Math.abs(cy) <= ty * -cz) { sx += x * this.wts[k]; sy += y * this.wts[k]; sz += z * this.wts[k]; wsum += this.wts[k]; count++; }
         }
+        area = wsum;
         if (wsum > 0) c = norm3([sx, sy, sz]);
       }
-      if (count < 8) { // a sliver of a few cells: the edges of the photos around it will cover it
+      if (count === 0 || area * CELL * CELL < this.sliverDeg * this.sliverDeg) { // a sliver of a cell or two: the edges of the photos around it will cover it
         const R = levelRotation(Math.atan2(c[0], -c[2]), Math.asin(c[1])), [tx, ty] = this._tangents(this.frameW, this.frameH);
         for (let k = 0; k < N_CELLS; k++) {
           const x = this.dirs[3 * k], y = this.dirs[3 * k + 1], z = this.dirs[3 * k + 2];
