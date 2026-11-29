@@ -1,0 +1,146 @@
+// Live camera capture, end to end, with a virtual phone: a fake camera and fake motion sensors driven from a real
+// panorama. The camera's field of view is unknown to the app; the sensors wobble, drift and are slightly tilted.
+// The test "person" aims at each dot in turn; the app takes the shots, stitches them, and the result is compared with
+// the panorama the virtual phone was looking at.
+import { createRequire } from 'node:module';
+const { chromium } = createRequire(import.meta.url)('playwright');
+import { attachFiles, ORIGIN, ROOT, TMP } from './serve.mjs';
+import { join } from 'node:path';
+import { mkdirSync, writeFileSync } from 'node:fs';
+
+const OUT = process.env.OUT_DIR || join(TMP, 'capture');
+mkdirSync(OUT, { recursive: true });
+const browser = await chromium.launch();
+const ctx = await browser.newContext({ viewport: { width: 400, height: 820 }, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
+const page = await ctx.newPage();
+const problems = [];
+page.on('console', (m) => { if (m.type() === 'error' && !/fetching the script/.test(m.text())) problems.push(m.text()); });
+page.on('pageerror', (e) => problems.push('pageerror: ' + e.message));
+await page.addInitScript(() => {
+  window.__camMode = 'rig';
+  navigator.mediaDevices.getUserMedia = async () => {
+    if (window.__camMode === 'deny') { const e = new Error('Permission denied'); e.name = 'NotAllowedError'; throw e; }
+    return window.__rig.makeStream();
+  };
+});
+await attachFiles(page, ROOT);
+
+let failures = 0;
+const check = (ok, msg) => { if (!ok) failures++; console.log((ok ? 'PASS ' : 'FAIL ') + msg); };
+const open = async () => {
+  await page.goto(ORIGIN + '/docs/index.html');
+  await page.waitForFunction(() => !!window.__rw);
+  await page.addScriptTag({ url: ORIGIN + '/test/out/rig.js' });
+};
+const shot = async (name) => { await page.waitForTimeout(150); await page.screenshot({ path: join(OUT, name + '.png') }); };
+
+// ---- the start screen offers the camera ----
+await open();
+check(await page.locator('#captureBtn').isVisible(), 'the start screen offers "Capture with the camera"');
+check((await page.locator('#captureBtn').getAttribute('class')).includes('btn-primary'), 'and makes it the main button');
+
+// ---- refusals are explained, not silent ----
+await page.click('#captureBtn');
+check(await page.locator('#capIntro').isVisible(), 'the capture screen opens with instructions');
+await shot('01_intro');
+await page.click('#capStart'); // no motion readings at all
+await page.waitForFunction(() => /motion sensor/.test(document.getElementById('capMsg').textContent), null, { timeout: 8000 });
+check(await page.locator('#capStart').isEnabled(), 'no motion sensors: a clear message appears and Start works again');
+await page.evaluate(async (u) => { await window.__rig.loadWorld(u); window.__rig.start(); window.__camMode = 'deny'; }, ORIGIN + '/test/data/room2_2k.jpg');
+await page.click('#capStart');
+await page.waitForFunction(() => /Camera access was refused/.test(document.getElementById('capMsg').textContent), null, { timeout: 8000 });
+check(true, 'camera refused: a clear message appears');
+await page.evaluate(() => { window.__camMode = 'rig'; });
+
+// ---- a full capture ----
+await page.click('#capStart');
+await page.waitForFunction(() => window.__rw.capture && window.__rw.capture.running, null, { timeout: 15000 });
+check(await page.locator('#capHud').isVisible() && await page.locator('#capIntro').isHidden(), 'the camera starts and the aiming screen replaces the instructions');
+const plan = await page.evaluate(() => window.__rw.capture.targets.map((t) => [t.yaw, t.pitch, t.row]));
+console.log(`plan: ${plan.length} shots`);
+await page.waitForTimeout(600);
+await shot('02_first_aim');
+
+let seed = 4242;
+const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 2 ** 32; };
+const gauss = () => Math.sqrt(-2 * Math.log(rnd() + 1e-12)) * Math.cos(2 * Math.PI * rnd());
+const t0 = Date.now();
+let missed = 0;
+for (let i = 0; i < plan.length; i++) {
+  const [yaw, pitch] = plan[i];
+  const before = await page.evaluate(() => window.__rw.capture.count);
+  await page.evaluate(([y, p, r]) => window.__rig.moveTo(y, p, r, 450), [yaw + gauss() * 1.2, Math.max(-89.5, Math.min(89.5, pitch + gauss() * 1.2)), gauss() * 2]);
+  try {
+    await page.waitForFunction((n) => window.__rw.capture.count > n, before, { timeout: 7000, polling: 100 });
+  } catch (e) {
+    missed++;
+    const d = await page.evaluate(() => ({ aim: window.__rw.capture.aimDeg, speed: window.__rw.capture.speed, dwell: window.__rw.capture.dwell, next: window.__rw.capture.nextIndex }));
+    console.log(`  shot ${i + 1} (${yaw.toFixed(0)}, ${pitch.toFixed(0)}) was not taken: ${JSON.stringify(d)}`);
+  }
+  if (i === 5) await shot('03_midway');
+}
+const state = await page.evaluate(() => ({ count: window.__rw.capture.count, total: window.__rw.capture.total, all: window.__rw.capture.allDone, can: window.__rw.capture.canFinish, text: document.getElementById('capText').textContent, label: document.getElementById('capFinish').textContent }));
+console.log(`captured ${state.count} of ${state.total} in ${((Date.now() - t0) / 1000).toFixed(0)} s; hint: "${state.text}"`);
+check(state.all && state.count === state.total, `every dot was turned green by aiming and holding still (${state.count}/${state.total}, ${missed} missed)`);
+check(await page.locator('#capFinish').isEnabled() && state.text.includes('Finish'), 'Finish is offered when everything is captured');
+await shot('04_all_done');
+
+// ---- stitch and hand over to the corner editor ----
+await page.evaluate(() => { window.__tStitch = performance.now(); });
+await page.click('#capFinish');
+await page.waitForFunction(() => window.__rw.view === 'editor' && window.__rw.pano, null, { timeout: 240000 });
+const secs = await page.evaluate(() => (performance.now() - window.__tStitch) / 1000);
+const info = await page.evaluate(() => window.__rw.captureInfo);
+console.log(`stitched in ${secs.toFixed(1)} s | coverage ${(info.coverage * 100).toFixed(1)}%, residual ${info.medianResidual.toFixed(3)}, ${info.pairs} overlaps`);
+check(true, 'stitching finishes and the corner editor opens with the new panorama');
+await page.waitForTimeout(500);
+await shot('05_editor');
+
+// compare with the panorama the virtual phone was looking at, allowing a small turn and tilt (the sensors cannot know the true heading)
+const cmp = await page.evaluate(() => {
+  const W = 1024, H = 512;
+  const grab = (src, sw, sh) => { const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(src, 0, 0, sw, sh, 0, 0, W, H); return x.getImageData(0, 0, W, H).data; };
+  const wc = document.createElement('canvas'); wc.width = window.__rig.world.w; wc.height = window.__rig.world.h;
+  wc.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(window.__rig.world.data), wc.width, wc.height), 0, 0);
+  const A = grab(window.__rw.pano, window.__rw.pano.width, window.__rw.pano.height), B = grab(wc, wc.width, wc.height);
+  let best = Infinity, bestDx = 0, bestDy = 0;
+  for (let dy = -6; dy <= 6; dy += 2) {
+    for (let dx = -14; dx <= 14; dx += 1) {
+      let s = 0, n = 0;
+      for (let y = 80; y < H - 80; y += 3) {
+        const yy = y + dy;
+        for (let x = 0; x < W; x += 3) {
+          const xx = (x + dx + W) % W;
+          const a = (y * W + x) * 4, b = (yy * W + xx) * 4;
+          s += (Math.abs(A[a] - B[b]) + Math.abs(A[a + 1] - B[b + 1]) + Math.abs(A[a + 2] - B[b + 2])) / 3; n++;
+        }
+      }
+      if (s / n < best) { best = s / n; bestDx = dx; bestDy = dy; }
+    }
+  }
+  const a0 = (200 * W + 300) * 4;
+  return { best, dxDeg: (bestDx / W) * 360, dyDeg: (bestDy / H) * 180, w: window.__rw.pano.width, h: window.__rw.pano.height };
+});
+console.log(`stitched panorama vs the source: mean difference ${cmp.best.toFixed(1)}/255 after a ${cmp.dxDeg.toFixed(1)} deg turn and ${cmp.dyDeg.toFixed(1)} deg tilt shift`);
+check(cmp.w === 4096 && cmp.h === 2048, 'the panorama is 4096 x 2048');
+check(cmp.best < 10, `the stitched panorama matches the real room (mean difference ${cmp.best.toFixed(1)}/255)`);
+check(info.coverage > 0.98, `almost the whole sphere is covered by real photos (${(info.coverage * 100).toFixed(1)}%)`);
+
+// ---- cancelling stops the camera ----
+await page.evaluate(() => { window.__rig.stop(); });
+await page.goto(ORIGIN + '/docs/index.html');
+await page.waitForFunction(() => !!window.__rw);
+await page.addScriptTag({ url: ORIGIN + '/test/out/rig.js' });
+await page.evaluate(async (u) => { await window.__rig.loadWorld(u); window.__rig.start(); }, ORIGIN + '/test/data/room2_2k.jpg');
+await page.click('#captureBtn');
+await page.click('#capStart');
+await page.waitForFunction(() => window.__rw.capture && window.__rw.capture.running, null, { timeout: 15000 });
+await page.click('#capCancel');
+await page.waitForFunction(() => window.__rw.view === 'home');
+const ended = await page.evaluate(() => window.__rig.canvas && window.__rig.stream === undefined ? null : null);
+check(await page.evaluate(() => !window.__rw.capture), 'cancelling returns to the start screen and drops the capture');
+
+console.log('console problems:', problems.length ? '\n  ' + problems.join('\n  ') : 'none');
+await browser.close();
+if (failures) { console.error(failures + ' check(s) failed'); process.exit(1); }
+console.log('capture.e2e.test.mjs: all checks passed; screenshots in ' + OUT);

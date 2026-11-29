@@ -123,3 +123,30 @@ export function trueCorners() {
     return [x / n, y / n, z / n];
   });
 }
+
+/** Camera-to-scene rotation (row-major) for a camera turned to yaw/pitch and rolled by `roll`, all in radians. */
+export function cameraRotation(yaw, pitch, roll = 0) {
+  const f = dirFromYawPitch(yaw, pitch);
+  const right0 = [Math.cos(yaw), 0, Math.sin(yaw)];
+  const up0 = [right0[1] * f[2] - right0[2] * f[1], right0[2] * f[0] - right0[0] * f[2], right0[0] * f[1] - right0[1] * f[0]];
+  const c = Math.cos(roll), s = Math.sin(roll);
+  const right = right0.map((v, i) => c * v + s * up0[i]);
+  const up = up0.map((v, i) => -s * right0[i] + c * v);
+  // columns are the camera's right, up and backward axes in the scene
+  return Float64Array.of(right[0], up[0], -f[0], right[1], up[1], -f[1], right[2], up[2], -f[2]);
+}
+
+/** A photo from camera rotation R at position `pos` inside the analytic room. f is the focal length in pixels. */
+export function renderFrame({ R, pos = [0, 0, 0], f, w, h }) {
+  const out = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const cx = (x + 0.5 - w / 2) / f, cy = -(y + 0.5 - h / 2) / f;
+      const d = [R[0] * cx + R[1] * cy - R[2], R[3] * cx + R[4] * cy - R[5], R[6] * cx + R[7] * cy - R[8]];
+      const col = castRay(pos, d);
+      const k = (y * w + x) * 4;
+      out[k] = col[0]; out[k + 1] = col[1]; out[k + 2] = col[2]; out[k + 3] = 255;
+    }
+  }
+  return out;
+}

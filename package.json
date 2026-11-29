@@ -6,7 +6,7 @@
     "build": "node build.mjs all",
     "build:site": "node build.mjs site",
     "fixtures": "python3 tools/make-test-fixtures.py",
-    "test": "npm run build && npm run fixtures && node test/room.test.mjs && node test/motion.test.mjs && node test/sw.test.mjs && node test/viewer.test.mjs && node test/export.test.mjs && node test/import.test.mjs && node test/app.test.mjs && node test/motion.e2e.test.mjs && node test/site.test.mjs"
+    "test": "npm run build && npm run fixtures && node test/room.test.mjs && node test/motion.test.mjs && node test/stitch.test.mjs && node test/sw.test.mjs && node test/viewer.test.mjs && node test/export.test.mjs && node test/import.test.mjs && node test/app.test.mjs && node test/motion.e2e.test.mjs && node test/capture.e2e.test.mjs && node test/site.test.mjs"
   },
   "type": "module",
   "private": true,

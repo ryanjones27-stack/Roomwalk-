@@ -2,10 +2,11 @@
 import { Stage } from './stage.js';
 import { EditorView } from './editorView.js';
 import { WalkView } from './walkView.js';
-import { importPanorama, canvasToBlob, makeThumb, PANO_W, PANO_H } from './pano.js';
+import { importPanorama, canvasToBlob, makeThumb, fillHolesCanvas, PANO_W, PANO_H } from './pano.js';
 import { buildGeometry, ceilRatioFromAim, camHForCeiling, partialFloorDirs, outlineDirs, DEFAULT_CAM_H, DEFAULT_CEIL_RATIO } from './room.js';
 import { exportPackage, slugify } from './exporters.js';
 import { MotionLook } from './motion.js';
+import { Capture } from './capture.js';
 import * as store from './storage.js';
 import { DEG, clamp, dirFromYawPitch, yawPitchFromDir, tiltMatrix } from './geom.js';
 
@@ -93,6 +94,7 @@ function setView(v) {
   $('aim').hidden = v !== 'editor';
   $('hint').hidden = true;
   $('stickLayer').hidden = v !== 'walk';
+  $('capView').hidden = v !== 'capture';
   if (app.stage) { if (v === 'home') app.stage.stop(); else app.stage.start(); }
 }
 
@@ -145,6 +147,7 @@ async function canvasFromBlob(blob) {
 
 async function goHome() {
   closeSheet();
+  if (app.capture) { app.capture.stop(); app.capture = null; }
   if (app.stage) app.stage.setView(null);
   app.editor = null;
   app.walk = null;
@@ -167,22 +170,111 @@ async function renderRooms() {
     : 'Everything runs on your phone and nothing is uploaded. Saving is switched off in this view, so rooms are lost when you close the page.';
 }
 
+/** A finished panorama, from an import or from the camera: save it and go mark the corners. */
+async function acceptPanorama(canvas, name) {
+  app.pano = canvas;
+  app.room = newRoom(name);
+  busy('Saving');
+  app.panoBlob = await canvasToBlob(app.pano, 'image/jpeg', 0.92);
+  app.thumb = makeThumb(app.pano);
+  await persistNow();
+  unbusy();
+  startEditor('floor');
+}
+
 async function importFile(file) {
   busy('Reading photo');
   try {
     const res = await importPanorama(file, { onStatus: (s) => busy(s) });
-    app.pano = res.canvas;
-    app.room = newRoom(file.name);
-    busy('Saving');
-    app.panoBlob = await canvasToBlob(app.pano, 'image/jpeg', 0.92);
-    app.thumb = makeThumb(app.pano);
-    await persistNow();
-    unbusy();
-    startEditor('floor');
+    await acceptPanorama(res.canvas, file.name);
     if (res.filled) toast('The photo did not cover the whole sphere, so the gaps were filled in.', 5000);
   } catch (e) {
     unbusy();
     toast(e.message || 'That photo could not be opened.', 5500);
+  }
+}
+
+/* ---------- live camera capture ---------- */
+
+function openCapture() {
+  if (app.capture) { app.capture.stop(); app.capture = null; }
+  setView('capture');
+  $('capIntro').hidden = false;
+  $('capHud').hidden = true;
+  $('capMsg').textContent = '';
+  $('capStart').disabled = false;
+  $('capCount').textContent = 'Ready';
+}
+
+function captureError(e) {
+  switch (e && e.message) {
+    case 'denied': return 'Motion access was refused, so the capture cannot be guided. Allow motion access for this site and try again.';
+    case 'no-data': return 'This device is not reporting motion sensor data, so it cannot guide the capture. Use a phone, or import a 360° photo instead.';
+    case 'camera-denied': return 'Camera access was refused. Allow the camera for this site in your browser settings and try again.';
+    default: return 'The camera could not be started. You can import a 360° photo instead.';
+  }
+}
+
+async function startCapture() {
+  $('capStart').disabled = true;
+  $('capMsg').textContent = 'Starting the camera…';
+  const cap = new Capture($('capVideo'), $('capOv'), { onUpdate: updateCaptureUi });
+  app.capture = cap;
+  try {
+    await cap.start();
+  } catch (e) {
+    app.capture = null;
+    $('capStart').disabled = false;
+    $('capMsg').textContent = captureError(e);
+    return;
+  }
+  $('capIntro').hidden = true;
+  $('capHud').hidden = false;
+}
+
+let capUiCache = '';
+function updateCaptureUi(cap) {
+  const text = cap.hint();
+  const count = `${cap.count} of ${cap.total} shots`;
+  const can = cap.canFinish || cap.allDone;
+  const key = text + '|' + count + '|' + can;
+  if (key === capUiCache) return;
+  capUiCache = key;
+  $('capText').textContent = text;
+  $('capCount').textContent = count;
+  $('capFinish').disabled = !can;
+  $('capFinish').textContent = cap.allDone ? 'Finish' : can ? 'Finish early' : 'Finish';
+}
+
+function cancelCapture() {
+  if (app.capture) { app.capture.stop(); app.capture = null; }
+  goHome();
+}
+
+async function finishCapture() {
+  const cap = app.capture;
+  if (!cap) return;
+  cap.stop();
+  busy('Preparing photos', 0);
+  try {
+    const res = await cap.stitch((p, label) => busy(label, p));
+    const canvas = document.createElement('canvas');
+    canvas.width = res.width;
+    canvas.height = res.height;
+    canvas.getContext('2d', { willReadFrequently: true }).putImageData(new ImageData(res.rgba, res.width, res.height), 0, 0);
+    if (res.quality.coverage < 0.9995) { busy('Filling gaps'); fillHolesCanvas(canvas); }
+    app.capture = null;
+    app.captureInfo = res.quality;
+    await acceptPanorama(canvas, 'Camera capture');
+    const q = res.quality, details = `${q.frames} shots, camera view ${Math.round(res.fovLongDeg)}°, fit ${q.medianResidual.toFixed(2)}`;
+    if (q.coverage < 0.9) toast(`Some areas were not captured, so they were filled in. (${details})`, 7000);
+    else if (!(q.medianResidual < 0.12)) toast(`The shots did not line up well. For a cleaner result, keep your feet still and hold the phone close. (${details})`, 9000);
+    else toast(`Panorama ready. (${details})`, 5500);
+  } catch (e) {
+    console.error(e);
+    unbusy();
+    toast('The photos could not be stitched. Try capturing again.', 6000);
+    goHome();
   }
 }
 
@@ -659,6 +751,21 @@ $('wkWalk').addEventListener('click', () => setWalkMode('walk'));
 $('wkDoll').addEventListener('click', () => setWalkMode('dollhouse'));
 $('wkMenu').addEventListener('click', openMenu);
 $('wkMotion').addEventListener('click', toggleMotion);
+$('captureBtn').addEventListener('click', openCapture);
+$('capStart').addEventListener('click', startCapture);
+$('capBack').addEventListener('click', cancelCapture);
+$('capCancel').addEventListener('click', cancelCapture);
+$('capFinish').addEventListener('click', finishCapture);
+window.addEventListener('resize', () => { if (app.capture) app.capture.resize(); });
+
+// Offer the camera where the browser allows it (not inside the Claude page, which blocks it).
+if (!window.claude && Capture.supported()) {
+  $('captureBtn').hidden = false;
+  $('captureBtn').classList.add('btn-primary');
+  $('captureBtn').classList.remove('btn-ghost');
+  $('importBtn').classList.remove('btn-primary');
+  $('importBtn').classList.add('btn-ghost');
+}
 $('sheetClose').addEventListener('click', closeSheet);
 $('sheetBackdrop').addEventListener('click', closeSheet);
 window.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });

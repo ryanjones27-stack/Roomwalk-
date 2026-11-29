@@ -10,6 +10,7 @@ const common = { bundle: true, format: 'iife', target: 'es2020', logLevel: 'info
 
 if (target === 'test' || target === 'all') {
   await build({ ...common, entryPoints: ['test/harness.js'], outfile: 'test/out/harness.js' });
+  await build({ ...common, entryPoints: ['test/rig.js'], outfile: 'test/out/rig.js' });
 }
 
 if (target === 'app' || target === 'all') {
