@@ -1,0 +1,18 @@
+{
+  "name": "roomwalk",
+  "version": "1.0.0",
+  "description": "Turn a 360° photo of a room into a 3D room you can walk through, then export it as 3D and CAD files.",
+  "scripts": {
+    "build": "node build.mjs all",
+    "build:site": "node build.mjs site",
+    "fixtures": "python3 tools/make-test-fixtures.py",
+    "test": "npm run build && npm run fixtures && node test/room.test.mjs && node test/motion.test.mjs && node test/sw.test.mjs && node test/viewer.test.mjs && node test/export.test.mjs && node test/import.test.mjs && node test/app.test.mjs && node test/motion.e2e.test.mjs && node test/site.test.mjs"
+  },
+  "type": "module",
+  "private": true,
+  "devDependencies": {
+    "esbuild": "^0.24.2",
+    "playwright": "^1.63.0",
+    "three": "^0.170.0"
+  }
+}

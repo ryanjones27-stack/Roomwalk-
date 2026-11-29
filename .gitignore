@@ -1,0 +1,10 @@
+node_modules/
+# build output for the Claude page and test bundles (docs/ is the hosted site and IS committed)
+dist/
+test/out/
+# regenerate with: python3 tools/make-test-fixtures.py
+test/data/imports/
+# large source photos used while developing
+assets/
+.DS_Store
+*.log
