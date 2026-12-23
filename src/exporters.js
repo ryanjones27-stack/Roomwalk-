@@ -26,6 +26,7 @@ export async function bakeRoom(geom, panoCanvas, tilt, { ppm = 256, maxSide = 20
   const px = [0, 0, 0];
   const o = [0, 0, 0];
   const { pts, yFloor, yCeil } = geom;
+  const U = geom.unwarp || [1, 0, 0, 1]; // back to where each point is in the photo
   const Hh = yCeil - yFloor;
   const surfaces = [];
   const total = pts.length + 2;
@@ -39,7 +40,7 @@ export async function bakeRoom(geom, panoCanvas, tilt, { ppm = 256, maxSide = 20
     for (let j = 0; j < h; j++) {
       for (let i = 0; i < w; i++) {
         at(i, j, o);
-        sample(o[0], o[1], o[2], px);
+        sample(U[0] * o[0] + U[1] * o[2], o[1], U[2] * o[0] + U[3] * o[2], px);
         const k = (j * w + i) * 4;
         d[k] = px[0]; d[k + 1] = px[1]; d[k + 2] = px[2]; d[k + 3] = 255;
       }
@@ -172,7 +173,20 @@ async function bytes(blob) {
 }
 
 /** Everything in one ZIP. Returns a Blob. */
-export async function exportPackage({ name, geom, panoCanvas, tilt, camH, onProgress = () => {} }) {
+/** README lines on where the room's size comes from. */
+export function scaleNote(geom, measure, camH, h) {
+  const m = measure || {}, g = geom.measured;
+  const got = [];
+  if (m.height) got.push(`${Number(h).toFixed(2)} m floor to ceiling`);
+  if (g && m.long) got.push(`${g.long.toFixed(2)} m along the longer side`);
+  if (g && m.short) got.push(`${g.short.toFixed(2)} m across the shorter side`);
+  if (got.length === 3) return [`Sized to the measurements entered in Roomwalk: ${got.join(', ')} (sides wall to wall).`];
+  const guess = `an assumed camera height of ${(camH ?? 1.5).toFixed(2)} m, which gives a ceiling height of ${h} m`;
+  if (!got.length) return [`Scale is approximate. It comes from ${guess}.`, 'To make it exact, enter measured sizes in Room settings and export again.'];
+  return [`Sized to the measurements entered in Roomwalk: ${got.join(', ')} (sides wall to wall).`, m.height ? 'The rest is in proportion from the photo.' : `The height is a guess, from ${guess}.`];
+}
+
+export async function exportPackage({ name, geom, panoCanvas, tilt, camH, measure, onProgress = () => {} }) {
   const slug = slugify(name);
   const surfaces = await bakeRoom(geom, panoCanvas, tilt, { onProgress: (p, label) => onProgress(p * 0.7, 'Baking ' + label) });
 
@@ -207,8 +221,7 @@ export async function exportPackage({ name, geom, panoCanvas, tilt, camH, onProg
       'Units are metres. GLB/OBJ: Y is up, floor at Y = 0. DXF: Z is up, floor at Z = 0.',
       'Walls face into the room, so from outside the near walls are see-through (a dollhouse view).',
       '',
-      `Scale is approximate. It comes from an assumed camera height of ${(camH ?? 1.5).toFixed(2)} m, which gives a ceiling height of ${h} m.`,
-      'Proportions are right. To make it exact, scale the whole model so one length you measured matches.',
+      ...scaleNote(geom, measure, camH, h),
       'Furniture and other objects are only painted onto the walls and floor, they are not 3D.',
       '',
     ].join('\n'),

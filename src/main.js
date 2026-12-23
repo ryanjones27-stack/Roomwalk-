@@ -3,7 +3,7 @@ import { Stage } from './stage.js';
 import { EditorView } from './editorView.js';
 import { WalkView } from './walkView.js';
 import { importPanorama, canvasToBlob, makeThumb, fillHolesCanvas, PANO_W, PANO_H } from './pano.js';
-import { buildGeometry, ceilRatioFromAim, camHForCeiling, partialFloorDirs, outlineDirs, DEFAULT_CAM_H, DEFAULT_CEIL_RATIO } from './room.js';
+import { buildGeometry, roomAxes, ceilRatioFromAim, camHForCeiling, partialFloorDirs, outlineDirs, DEFAULT_CAM_H, DEFAULT_CEIL_RATIO } from './room.js';
 import { exportPackage, slugify } from './exporters.js';
 import { makeZip } from './zip.js';
 import { MotionLook } from './motion.js';
@@ -23,6 +23,7 @@ const app = {
   persistTimer: 0, hintTimer: 0, toastTimer: 0,
 };
 window.__rw = app; // handy for debugging and tests
+app.readMeter = (src) => import('./meter.js').then((m) => m.readMeterPhoto(src));
 const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : 'dev';
 
 /* ---------- small helpers ---------- */
@@ -134,7 +135,7 @@ async function persistNow() {
   clearTimeout(app.persistTimer);
   const r = app.room;
   if (!r || r.sample || !app.panoBlob) return;
-  await store.putRoom({ id: r.id, name: r.name, created: r.created, tilt: r.tilt, camH: r.camH, ceilRatio: r.ceilRatio, corners: r.corners, built: r.built, thumb: app.thumb, pano: app.panoBlob });
+  await store.putRoom({ id: r.id, name: r.name, created: r.created, tilt: r.tilt, camH: r.camH, ceilRatio: r.ceilRatio, measure: r.measure, corners: r.corners, built: r.built, thumb: app.thumb, pano: app.panoBlob });
 }
 
 async function canvasFromBlob(blob) {
@@ -394,6 +395,7 @@ function startEditor(step) {
   setView('editor');
   stage.setPano(app.pano);
   stage.setTilt(room.tilt.pitch, room.tilt.roll);
+  stage.setUnwarp();
   const ed = new EditorView($('ov'));
   ed.onView = updateAim;
   ed.onTap = onEditorTap;
@@ -641,6 +643,7 @@ function showWalk() {
   setView('walk');
   stage.setPano(app.pano);
   stage.setTilt(room.tilt.pitch, room.tilt.roll);
+  stage.setUnwarp(g.unwarp);
   const wv = new WalkView(g, $('stickLayer'));
   app.walk = wv;
   wv.onMotion = (on) => $('wkMotion').setAttribute('aria-pressed', String(on));
@@ -693,7 +696,7 @@ function openMenu() {
     body.append(
       menuItem('Save 3D files', 'ZIP with GLB, OBJ, DXF, floor plan and photo', exportFlow),
       menuItem('Save the panorama', 'JPG of the 360° photo', savePano),
-      menuItem('Room settings', 'Name and ceiling height', openSettings),
+      menuItem('Room settings', 'Name and measured sizes', openSettings),
       ...(app.shots && app.shots.roomId === r.id ? [menuItem('Save the camera shots', 'ZIP of the photos and sensor readings, for troubleshooting the stitch', saveShots)] : []),
       menuItem('Edit corners', 'Go back to marking the room', () => { closeSheet(); startEditor('floor'); }),
       menuItem('Back to start position', null, () => { app.walk.reset(); closeSheet(); }),
@@ -723,30 +726,55 @@ function confirmDelete(e) {
   store.deleteRoom(id).then(() => { toast('Room deleted.'); goHome(); });
 }
 
+/** A number typed in metres (a comma works as the decimal point too), or null when the box is empty or unusable. */
+export function parseMetres(text) {
+  const t = String(text ?? '').trim().replace(',', '.');
+  if (!t) return null;
+  const v = parseFloat(t);
+  return isFinite(v) && v > 0 ? v : null;
+}
+
 function openSettings() {
   const r = app.room;
+  const m = r.measure || {};
+  const { spans } = roomAxes(app.geom.pts);
+  const longNow = Math.max(...spans), shortNow = Math.min(...spans);
   openSheet('Room settings', (body) => {
     const name = el('input', { type: 'text', id: 'setName', value: r.name, maxlength: 60, autocomplete: 'off' });
-    const ceil = el('input', { type: 'number', id: 'setCeil', value: app.geom.height.toFixed(2), min: 1.8, max: 8, step: 0.05, inputmode: 'decimal' });
+    const num = (id, value, placeholder) => el('input', { type: 'text', id, value: value ? value.toFixed(2) : '', placeholder, inputmode: 'decimal', autocomplete: 'off' });
+    const ceil = num('setCeil', app.geom.height, '');
+    const long = num('setLong', m.long, '≈ ' + longNow.toFixed(2));
+    const short = num('setShort', m.short, '≈ ' + shortNow.toFixed(2));
+    const row = (input, label) => el('label', { class: 'field', for: input.id }, label, el('div', { class: 'field-row' }, input, readButton(input)));
     body.append(
       el('label', { class: 'field', for: 'setName' }, 'Name', name),
-      el('label', { class: 'field', for: 'setCeil' }, 'Ceiling height in metres', ceil),
-      el('p', { text: 'Roomwalk assumes the photo was taken 1.5 m above the floor. If you know the real ceiling height, enter it and the whole room is scaled to match.' }),
+      row(ceil, 'Ceiling height in metres'),
+      row(long, 'Longer side in metres, wall to wall'),
+      row(short, 'Shorter side in metres, wall to wall'),
+      el('p', { text: 'Roomwalk guesses the size from the photo, taking it to be 1.5 m above the floor. Enter what you measured (a laser measure is ideal) and the room and every export are made to match. Leave a side empty to keep the guess.' }),
       el('button', { class: 'btn btn-primary', type: 'button', text: 'Save', onclick: () => {
-        const val = parseFloat(ceil.value);
+        const h = parseMetres(ceil.value), L = parseMetres(long.value), S = parseMetres(short.value);
+        if ((h !== null && (h < 1.8 || h > 8)) || [L, S].some((v) => v !== null && (v < 0.5 || v > 50))) { toast('Check the numbers: they are in metres.', 4800); return; }
+        const sides = [L, S].filter((v) => v !== null).sort((a, b) => b - a); // the bigger number is the longer side, whichever box it went in
+        const next = { ...(sides.length === 2 ? { long: sides[0], short: sides[1] } : L !== null ? { long: L } : S !== null ? { short: S } : {}) };
+        if (h !== null && (m.height || Math.abs(h - app.geom.height) > 0.004)) next.height = h; // the box always shows a height; it counts as measured once changed
+        const trial = buildGeometry({ ...r, measure: next });
+        if (!trial.ok) { toast(trial.issues[0], 4800); return; }
         r.name = name.value.trim().slice(0, 60) || r.name;
-        let rebuilt = false;
-        if (isFinite(val) && val >= 1.8 && val <= 8 && Math.abs(val - app.geom.height) > 0.004) {
-          r.camH = camHForCeiling(r.ceilRatio, val);
-          rebuilt = true;
-        }
+        if (h !== null && Math.abs(h - app.geom.height) > 0.004) r.camH = camHForCeiling(r.ceilRatio, h);
+        r.measure = Object.keys(next).length ? next : undefined;
         persistNow();
         closeSheet();
-        if (rebuilt) showWalk();
+        showWalk();
         toast('Saved.');
       } }),
     );
   });
+}
+
+/** A small camera button beside a measurement box: photograph the laser measure and the number is read into the box. */
+function readButton(input) {
+  return el('button', { class: 'btn btn-icon', type: 'button', 'aria-label': 'Read the number from a photo of the laser measure', title: 'Read from a photo', onclick: (e) => { e.preventDefault(); readMeterInto(input); } }, icon('i-camera'));
 }
 
 async function saveFile(filename, data) {
@@ -802,7 +830,7 @@ async function exportFlow() {
   try {
     const r = app.room;
     const blob = await exportPackage({
-      name: r.name, geom: app.geom, panoCanvas: app.pano, tilt: tiltMatrix(r.tilt.pitch, r.tilt.roll), camH: r.camH,
+      name: r.name, geom: app.geom, panoCanvas: app.pano, tilt: tiltMatrix(r.tilt.pitch, r.tilt.roll), camH: r.camH, measure: r.measure,
       onProgress: (p, label) => busy(label, p),
     });
     unbusy();
@@ -891,3 +919,76 @@ try {
 } catch (e) { /* downloads stay unavailable */ }
 
 renderRooms();
+
+/**
+ * Photograph the laser measure's display and put the number it shows into a measurement box (see meter.js).
+ * The camera opens with a frame to line the main reading up in; a photo already taken can be chosen instead.
+ */
+function readMeterInto(input) {
+  let stream = null;
+  const stop = () => { if (stream) stream.getTracks().forEach((t) => t.stop()); stream = null; };
+  const video = el('video', { class: 'meter-video', muted: true, playsinline: true, autoplay: true });
+  const frame = el('div', { class: 'meter-frame' });
+  const status = el('p', { text: 'Starting the camera…' });
+  const shoot = el('button', { class: 'btn btn-primary', type: 'button', text: 'Read the display', disabled: true });
+  const pick = el('button', { class: 'btn btn-ghost', type: 'button', text: 'Choose a photo instead' });
+  const back = () => openSettings();
+  const done = async (source) => {
+    stop();
+    busy('Reading the display');
+    try {
+      const { readMeterPhoto } = await import('./meter.js');
+      const r = await readMeterPhoto(source);
+      unbusy();
+      if (r && r.metres) {
+        const which = input.id;
+        openSettings();
+        const box = $(which);
+        if (box) { box.value = r.metres.toFixed(3).replace(/0$/, ''); box.focus(); }
+        toast(`Read ${r.text}. Check it matches the display, then Save.`, 6000);
+      } else {
+        toast('No measurement could be read. Try again closer and straight on, or type it in.', 6000);
+      }
+    } catch (e) {
+      console.error(e);
+      unbusy();
+      toast('The photo could not be read. Type the number in instead.', 5000);
+    }
+  };
+  openSheet('Read the laser measure', (body) => {
+    body.append(
+      el('div', { class: 'meter-view' }, video, frame),
+      status, shoot, pick,
+      el('button', { class: 'btn btn-ghost', type: 'button', text: 'Back', onclick: () => { stop(); back(); } }),
+    );
+  }, stop);
+  shoot.onclick = () => {
+    // crop to the frame: it covers the middle 80% of the width and 30% of the height of the picture as shown
+    const vw = video.videoWidth, vh = video.videoHeight;
+    if (!vw) return;
+    const box = video.getBoundingClientRect(), fr = frame.getBoundingClientRect();
+    const s = Math.max(box.width / vw, box.height / vh); // the video fills its box (object-fit: cover)
+    const ox = (box.width - vw * s) / 2, oy = (box.height - vh * s) / 2;
+    const x = (fr.left - box.left - ox) / s, y = (fr.top - box.top - oy) / s, w = fr.width / s, h = fr.height / s;
+    const c = document.createElement('canvas');
+    c.width = Math.round(w); c.height = Math.round(h);
+    c.getContext('2d').drawImage(video, x, y, w, h, 0, 0, c.width, c.height);
+    done(c);
+  };
+  pick.onclick = () => {
+    const f = el('input', { type: 'file', accept: 'image/*' });
+    f.onchange = () => { const file = f.files && f.files[0]; if (file) done(file); };
+    f.click();
+  };
+  (async () => {
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+      video.srcObject = stream;
+      try { await video.play(); } catch (e) { /* frames still arrive */ }
+      status.textContent = 'Fit the main reading inside the frame, hold still and tap Read.';
+      shoot.disabled = false;
+    } catch (e) {
+      status.textContent = 'The camera is not available here. Choose a photo of the display instead.';
+    }
+  })();
+}

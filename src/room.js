@@ -85,9 +85,46 @@ export function wallLabel(i) {
 }
 
 /**
+ * The room's two main directions and how far apart its opposite walls are along each, for floor corners pts.
+ * The main direction is the one most walls line up with (or square to). The distance along a direction is taken
+ * between the middles of the walls that face along it, as a laser measure would read it, so a slightly skewed
+ * wall or a cut corner does not inflate it. Returns { axes: [[ux, uz], [vx, vz]], spans: [su, sv] }.
+ */
+export function roomAxes(pts) {
+  const n = pts.length;
+  let c4 = 0, s4 = 0;
+  for (let i = 0; i < n; i++) {
+    const a = pts[i], b = pts[(i + 1) % n];
+    const L = Math.hypot(b[0] - a[0], b[1] - a[1]), ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
+    c4 += L * Math.cos(4 * ang); s4 += L * Math.sin(4 * ang);
+  }
+  const th = Math.atan2(s4, c4) / 4;
+  const axes = [[Math.cos(th), Math.sin(th)], [-Math.sin(th), Math.cos(th)]];
+  const spans = axes.map((u) => {
+    let lo = Infinity, hi = -Infinity, plo = Infinity, phi = -Infinity;
+    for (let i = 0; i < n; i++) {
+      const a = pts[i], b = pts[(i + 1) % n];
+      const pa = a[0] * u[0] + a[1] * u[1], pb = b[0] * u[0] + b[1] * u[1];
+      plo = Math.min(plo, pa); phi = Math.max(phi, pa);
+      const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (L < 1e-6) continue;
+      // a wall faces along u when it runs within 30 degrees of square to it
+      if (Math.abs((b[0] - a[0]) * u[0] + (b[1] - a[1]) * u[1]) / L > 0.5) continue;
+      const m = (pa + pb) / 2;
+      lo = Math.min(lo, m); hi = Math.max(hi, m);
+    }
+    return hi - lo > 0.3 ? hi - lo : phi - plo;
+  });
+  return { axes, spans };
+}
+
+/**
  * Build the room's real geometry from a room record.
- * Returns { ok, issues, pts, yFloor, yCeil, height, area, perimeter, edges }.
+ * Returns { ok, issues, pts, yFloor, yCeil, height, area, perimeter, edges, measured, warp, unwarp }.
  * pts are [x, z] floor corners in metres relative to the camera; yFloor/yCeil are world heights.
+ * When room.measure holds the lengths of the longer and shorter sides ({ long, short } in metres), the floor plan is
+ * stretched along the room's main directions to match them. warp is that 2 x 2 stretch [a, b, c, d] (x' = a x + b z,
+ * z' = c x + d z) and unwarp its inverse, which takes a point of the room back to where it is in the photo.
  */
 export function buildGeometry(room) {
   const camH = room.camH ?? DEFAULT_CAM_H;
@@ -136,6 +173,36 @@ export function buildGeometry(room) {
     return out;
   }
 
+  out.warp = [1, 0, 0, 1];
+  out.unwarp = [1, 0, 0, 1];
+  out.measured = null;
+  const m = room.measure;
+  if (m && (m.long > 0 || m.short > 0)) {
+    const { axes, spans } = roomAxes(clean);
+    const longIdx = spans[0] >= spans[1] ? 0 : 1;
+    const f = [1, 1];
+    if (m.long > 0) f[longIdx] = m.long / spans[longIdx];
+    if (m.short > 0) f[1 - longIdx] = m.short / spans[1 - longIdx];
+    if (f.every((k) => isFinite(k) && k > 0.2 && k < 5)) {
+      const [u, v] = axes;
+      // warp = f0 u u^T + f1 v v^T (a stretch along u and v)
+      const W = [f[0] * u[0] * u[0] + f[1] * v[0] * v[0], f[0] * u[0] * u[1] + f[1] * v[0] * v[1], 0, 0];
+      W[2] = W[1]; W[3] = f[0] * u[1] * u[1] + f[1] * v[1] * v[1];
+      out.warp = W;
+      out.unwarp = [
+        u[0] * u[0] / f[0] + v[0] * v[0] / f[1], u[0] * u[1] / f[0] + v[0] * v[1] / f[1],
+        u[0] * u[1] / f[0] + v[0] * v[1] / f[1], u[1] * u[1] / f[0] + v[1] * v[1] / f[1],
+      ];
+      for (let i = 0; i < clean.length; i++) {
+        const [x, z] = clean[i];
+        clean[i] = [W[0] * x + W[1] * z, W[2] * x + W[3] * z];
+      }
+      out.measured = { long: spans[longIdx] * f[longIdx], short: spans[1 - longIdx] * f[1 - longIdx], axes, longIdx };
+    } else {
+      issues.push('The measured lengths are too far from the room as marked. Check them in Room settings.');
+    }
+  }
+
   out.pts = clean;
   out.area = Math.abs(signedArea(clean));
   out.edges = clean.map((a, i) => {
@@ -156,7 +223,8 @@ export function camHForCeiling(ceilRatio, total) {
 export function outlineDirs(geom, perEdge = 14) {
   if (!geom.pts.length) return { floor: [], ceil: [], verticals: [] };
   const n = geom.pts.length;
-  const dir = (x, y, z) => normalize3([x, y, z]);
+  const U = geom.unwarp || [1, 0, 0, 1]; // back to where the point is in the photo
+  const dir = (x, y, z) => normalize3([U[0] * x + U[1] * z, y, U[2] * x + U[3] * z]);
   const ring = (y) => {
     const poly = [];
     for (let i = 0; i < n; i++) {

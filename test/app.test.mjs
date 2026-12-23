@@ -166,6 +166,35 @@ await page.waitForTimeout(500);
 const h2 = await page.evaluate(() => [window.__rw.geom.height, window.__rw.room.name]);
 check(Math.abs(h2[0] - 2.4) < 0.01 && h2[1] === 'Bedroom', `room settings rescale to a 2.40 m ceiling and rename (${h2[0].toFixed(2)} m, "${h2[1]}")`);
 
+// settings: measured sides (as from a laser measure); either box can take the longer one
+const before = await page.evaluate(() => window.__rw.geom.area);
+await page.click('#wkMenu');
+await page.getByText('Room settings').click();
+await shot('11_settings_measured');
+check(await page.locator('#setLong').count() === 1 && await page.locator('#setShort').count() === 1, 'Room settings has boxes for the longer and shorter sides');
+await page.fill('#setLong', '3,1'); // a comma as the decimal point, and the smaller number in the "longer" box
+await page.fill('#setShort', '4.2');
+await page.getByRole('button', { name: 'Save', exact: true }).click();
+await page.waitForFunction(() => window.__rw.view === 'walk' && window.__rw.geom.measured, null, { timeout: 20000 });
+const ms = await page.evaluate(() => ({ m: window.__rw.geom.measured, saved: window.__rw.room.measure, h: window.__rw.geom.height, area: window.__rw.geom.area, u: window.__rw.stage ? null : null }));
+check(Math.abs(ms.m.long - 4.2) < 1e-6 && Math.abs(ms.m.short - 3.1) < 1e-6 && Math.abs(ms.h - 2.4) < 0.01, `measured sides are applied, the bigger number as the longer side (${ms.m.long.toFixed(2)} x ${ms.m.short.toFixed(2)} m, ceiling still ${ms.h.toFixed(2)} m)`);
+check(ms.area !== before, `the floor area follows the measurements (${before.toFixed(2)} -> ${ms.area.toFixed(2)} m²)`);
+await shot('12_walk_measured');
+await page.reload();
+await page.waitForFunction(() => !!window.__rw);
+await page.waitForSelector('.room-card', { timeout: 10000 });
+await page.click('.room-card');
+await page.waitForFunction(() => window.__rw.view === 'walk' && window.__rw.walk, null, { timeout: 20000 });
+const kept = await page.evaluate(() => window.__rw.geom.measured);
+check(kept && Math.abs(kept.long - 4.2) < 1e-6, 'the measurements are kept with the room after a reload');
+await page.click('#wkMenu');
+await page.getByText('Room settings').click();
+await page.fill('#setLong', '');
+await page.fill('#setShort', '');
+await page.getByRole('button', { name: 'Save', exact: true }).click();
+await page.waitForTimeout(800);
+check(await page.evaluate(() => !window.__rw.geom.measured && !(window.__rw.room.measure || {}).long && Math.abs(window.__rw.geom.height - 2.4) < 0.01), 'emptying the side boxes goes back to the proportions from the photo, keeping the measured ceiling');
+
 console.log('console problems:', problems.length ? '\n  ' + problems.join('\n  ') : 'none');
 await browser.close();
 if (failures) { console.error(failures + ' check(s) failed'); process.exit(1); }

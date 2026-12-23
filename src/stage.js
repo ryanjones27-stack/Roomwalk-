@@ -15,7 +15,7 @@ export class Stage {
     this.width = 0;
     this.height = 0;
     this.texture = null;
-    this.uniforms = { uPano: { value: null }, uTilt: { value: new THREE.Matrix3() } };
+    this.uniforms = { uPano: { value: null }, uTilt: { value: new THREE.Matrix3() }, uWarp: { value: new THREE.Matrix3() } };
     this.setTilt(0, 0);
     this.onFrame = null;
     this.needsRender = true;
@@ -61,6 +61,12 @@ export class Stage {
     tex.needsUpdate = true;
     this.texture = tex;
     this.uniforms.uPano.value = tex;
+    this.invalidate();
+  }
+
+  /** The floor-plan stretch to undo when looking up the photo: [a, b, c, d] with x' = a x + b z, z' = c x + d z. */
+  setUnwarp(u = [1, 0, 0, 1]) {
+    this.uniforms.uWarp.value.set(u[0], 0, u[1], 0, 1, 0, u[2], 0, u[3]);
     this.invalidate();
   }
 

@@ -113,6 +113,11 @@ await page.click('#capCancel');
 await page.waitForFunction(() => window.__rw.view === 'home');
 check((await page.evaluate(() => window.__awake)).slice(-1)[0] === false, 'and to stop when capture ends');
 
+// the laser-measure reader loads its engine and model from the app's own files
+{
+  const r = await page.evaluate(async () => window.__rw.readMeter(await (await fetch('/test/data/meter/meter-7seg.png')).blob()));
+  check(r && Math.abs(r.metres - 2.705) < 1e-9, `the laser-measure reader works from the app's own files (read ${r && r.text})`);
+}
 check(JSON.stringify([...hosts]) === JSON.stringify([new URL(base).host]), `the only host the page ever talked to is the app itself (${[...hosts].join(', ')})`);
 console.log('console problems:', problems.length ? '\n  ' + problems.join('\n  ') : 'none');
 await browser.close();
