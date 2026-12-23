@@ -14,9 +14,19 @@ if (target === 'test' || target === 'all') {
   await build({ ...common, entryPoints: ['test/rig.js'], outfile: 'test/out/rig.js' });
 }
 
+// The laser-measure reader (Tesseract) runs from the app's own files, so it works with no network.
+function copyOcr(dir) {
+  mkdirSync(dir + '/ocr', { recursive: true });
+  const core = existsSync('node_modules/tesseract.js/node_modules/tesseract.js-core') ? 'node_modules/tesseract.js/node_modules/tesseract.js-core' : 'node_modules/tesseract.js-core';
+  copyFileSync('node_modules/tesseract.js/dist/worker.min.js', dir + '/ocr/worker.min.js');
+  copyFileSync(core + '/tesseract-core-simd-lstm.wasm.js', dir + '/ocr/tesseract-core-simd-lstm.wasm.js');
+  copyFileSync('node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz', dir + '/ocr/eng.traineddata.gz');
+}
+
 if (target === 'app' || target === 'all') {
   await build({ ...common, entryPoints: ['src/main.js'], outfile: 'dist/app.js', minify: true, legalComments: 'none' });
   copyFileSync('src/index.html', 'dist/index.html');
+  copyOcr('dist');
   for (const f of readdirSync('public')) if (statSync('public/' + f).isFile()) copyFileSync('public/' + f, 'dist/' + f);
   // A local stand-in for the publish skeleton, so the page can be opened and tested outside the viewer.
   const page = readFileSync('src/index.html', 'utf8');
@@ -33,6 +43,7 @@ if (target === 'site' || target === 'all') {
   for (const f of readdirSync('public/fonts')) copyFileSync('public/fonts/' + f, 'docs/fonts/' + f);
   copyFileSync('src/manifest.webmanifest', 'docs/manifest.webmanifest');
   writeFileSync('docs/.nojekyll', '');
+  copyOcr('docs');
 
   // the hosted site and the Android app use fonts shipped with them, so nothing is requested from Google
   const fontsCss = readFileSync('src/fonts.css', 'utf8');

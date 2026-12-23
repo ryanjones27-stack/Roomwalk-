@@ -13,11 +13,12 @@ void main() {
 export const PANO_FRAG = /* glsl */ `
 uniform sampler2D uPano;
 uniform mat3 uTilt;
+uniform mat3 uWarp; // from the room as measured back to the room as photographed (identity unless lengths were entered)
 varying vec3 vPos;
 const float PI = 3.14159265358979;
 
 void main() {
-  vec3 d = uTilt * normalize(vPos);
+  vec3 d = uTilt * normalize(uWarp * vPos);
   float lon = atan(d.x, -d.z);
   float lat = asin(clamp(d.y, -1.0, 1.0));
   vec2 uv = vec2(lon / (2.0 * PI) + 0.5, 0.5 - lat / PI);
